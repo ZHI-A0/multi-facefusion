@@ -79,6 +79,16 @@
 	min-height: 7.375rem;
 }
 
+:root:root:root:root .box-face-selector
+{
+	padding-top: 1.5rem;
+}
+
+:root:root:root:root .box-face-selector .gallery-container
+{
+	margin-top: 0.25rem;
+}
+
 :root:root:root:root .tab-wrapper
 {
 	padding: 0 0.625rem;

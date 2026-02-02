@@ -74,9 +74,9 @@ def listen() -> None:
 		preview_frame_slider.release(update_preview_image, inputs = [ preview_mode_dropdown, preview_resolution_dropdown, preview_frame_slider ], outputs = PREVIEW_IMAGE, show_progress = 'hidden')
 		preview_frame_slider.change(update_preview_image, inputs = [ preview_mode_dropdown, preview_resolution_dropdown, preview_frame_slider ], outputs = PREVIEW_IMAGE, show_progress = 'hidden', trigger_mode = 'once')
 
-		reference_face_position_gallery = get_ui_component('reference_face_position_gallery')
-		if reference_face_position_gallery:
-			reference_face_position_gallery.select(clear_and_update_preview_image, inputs = [ preview_mode_dropdown, preview_resolution_dropdown, preview_frame_slider ], outputs = PREVIEW_IMAGE)
+	apply_face_mapping_button = get_ui_component('apply_face_mapping_button')
+	if apply_face_mapping_button:
+		apply_face_mapping_button.click(update_preview_image, inputs = [ preview_mode_dropdown, preview_resolution_dropdown, preview_frame_slider ], outputs = PREVIEW_IMAGE, show_progress = 'hidden')
 
 	for ui_component in get_ui_components(
 	[
