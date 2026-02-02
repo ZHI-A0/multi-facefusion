@@ -15,7 +15,8 @@ from facefusion.execution import has_execution_provider
 from facefusion.face_analyser import get_average_face, get_many_faces, get_one_face, scale_face
 from facefusion.face_helper import paste_back, warp_face_by_face_landmark_5
 from facefusion.face_masker import create_area_mask, create_box_mask, create_occlusion_mask, create_region_mask
-from facefusion.face_selector import select_faces, sort_faces_by_order
+from facefusion.face_mapping import normalize_face_mapping
+from facefusion.face_selector import find_match_faces, select_faces, sort_and_filter_faces, sort_faces_by_order
 from facefusion.filesystem import filter_image_paths, has_image, in_directory, is_image, is_video, resolve_relative_path, same_file_extension
 from facefusion.model_helper import get_static_model_initializer
 from facefusion.processors.modules.face_swapper import choices as face_swapper_choices
@@ -578,7 +579,7 @@ def post_process() -> None:
 		face_recognizer.clear_inference_pool()
 
 
-def swap_face(source_face : Face, target_face : Face, temp_vision_frame : VisionFrame) -> VisionFrame:
+def swap_face(source_face : Face, target_face : Face, temp_vision_frame : VisionFrame, source_vision_frame : Optional[VisionFrame] = None) -> VisionFrame:
 	model_template = get_model_options().get('template')
 	model_size = get_model_options().get('size')
 	pixel_boost_size = unpack_resolution(state_manager.get_item('face_swapper_pixel_boost'))
@@ -598,7 +599,7 @@ def swap_face(source_face : Face, target_face : Face, temp_vision_frame : Vision
 	pixel_boost_vision_frames = implode_pixel_boost(crop_vision_frame, pixel_boost_total, model_size)
 	for pixel_boost_vision_frame in pixel_boost_vision_frames:
 		pixel_boost_vision_frame = prepare_crop_frame(pixel_boost_vision_frame)
-		pixel_boost_vision_frame = forward_swap_face(source_face, target_face, pixel_boost_vision_frame)
+		pixel_boost_vision_frame = forward_swap_face(source_face, target_face, pixel_boost_vision_frame, source_vision_frame)
 		pixel_boost_vision_frame = normalize_crop_frame(pixel_boost_vision_frame)
 		temp_vision_frames.append(pixel_boost_vision_frame)
 	crop_vision_frame = explode_pixel_boost(temp_vision_frames, pixel_boost_total, model_size, pixel_boost_size)
@@ -617,7 +618,7 @@ def swap_face(source_face : Face, target_face : Face, temp_vision_frame : Vision
 	return paste_vision_frame
 
 
-def forward_swap_face(source_face : Face, target_face : Face, crop_vision_frame : VisionFrame) -> VisionFrame:
+def forward_swap_face(source_face : Face, target_face : Face, crop_vision_frame : VisionFrame, source_vision_frame : Optional[VisionFrame] = None) -> VisionFrame:
 	face_swapper = get_inference_pool().get('face_swapper')
 	model_type = get_model_options().get('type')
 	face_swapper_inputs = {}
@@ -628,7 +629,7 @@ def forward_swap_face(source_face : Face, target_face : Face, crop_vision_frame 
 	for face_swapper_input in face_swapper.get_inputs():
 		if face_swapper_input.name == 'source':
 			if model_type in [ 'blendswap', 'uniface' ]:
-				face_swapper_inputs[face_swapper_input.name] = prepare_source_frame(source_face)
+				face_swapper_inputs[face_swapper_input.name] = prepare_source_frame(source_face, source_vision_frame)
 			else:
 				source_embedding = prepare_source_embedding(source_face)
 				source_embedding = balance_source_embedding(source_embedding, target_face.embedding)
@@ -654,9 +655,10 @@ def forward_convert_embedding(face_embedding : Embedding) -> Embedding:
 	return face_embedding
 
 
-def prepare_source_frame(source_face : Face) -> VisionFrame:
+def prepare_source_frame(source_face : Face, source_vision_frame : Optional[VisionFrame] = None) -> VisionFrame:
 	model_type = get_model_options().get('type')
-	source_vision_frame = read_static_image(get_first(state_manager.get_item('source_paths')))
+	if source_vision_frame is None:
+		source_vision_frame = read_static_image(get_first(state_manager.get_item('source_paths')))
 
 	if model_type == 'blendswap':
 		source_vision_frame, _ = warp_face_by_face_landmark_5(source_vision_frame, source_face.landmark_set.get('5/68'), 'arcface_112_v2', (112, 112))
@@ -743,6 +745,21 @@ def normalize_crop_frame(crop_vision_frame : VisionFrame) -> VisionFrame:
 	return crop_vision_frame
 
 
+def extract_source_faces(source_vision_frames : List[VisionFrame]) -> List[Optional[Face]]:
+	source_faces : List[Optional[Face]] = []
+
+	for source_vision_frame in source_vision_frames:
+		if source_vision_frame is None or not numpy.any(source_vision_frame):
+			source_faces.append(None)
+			continue
+
+		temp_faces = get_many_faces([source_vision_frame])
+		temp_faces = sort_faces_by_order(temp_faces, 'large-small')
+		source_faces.append(get_first(temp_faces) if temp_faces else None)
+
+	return source_faces
+
+
 def extract_source_face(source_vision_frames : List[VisionFrame]) -> Optional[Face]:
 	source_faces = []
 
@@ -759,10 +776,47 @@ def extract_source_face(source_vision_frames : List[VisionFrame]) -> Optional[Fa
 
 def process_frame(inputs : FaceSwapperInputs) -> ProcessorOutputs:
 	reference_vision_frame = inputs.get('reference_vision_frame')
-	source_vision_frames = inputs.get('source_vision_frames')
 	target_vision_frame = inputs.get('target_vision_frame')
 	temp_vision_frame = inputs.get('temp_vision_frame')
 	temp_vision_mask = inputs.get('temp_vision_mask')
+	face_mapping = normalize_face_mapping(state_manager.get_item('face_mapping'))
+	if not face_mapping and state_manager.get_item('face_selector_mode') == 'reference':
+		return temp_vision_frame, temp_vision_mask
+
+	if face_mapping:
+		source_image_paths = filter_image_paths(state_manager.get_item('source_paths'))
+		source_vision_frames = read_static_images(source_image_paths)
+		source_faces = extract_source_faces(source_vision_frames)
+		reference_faces = sort_and_filter_faces(get_many_faces([ reference_vision_frame ]))
+		target_faces = get_many_faces([ target_vision_frame ])
+		sorted_target_faces = sort_and_filter_faces(target_faces)
+
+		for target_index, source_index in face_mapping.items():
+			if target_index < 0 or source_index < 0:
+				continue
+			if target_index >= len(reference_faces) or source_index >= len(source_faces):
+				continue
+
+			source_face = source_faces[source_index]
+			source_vision_frame = source_vision_frames[source_index]
+
+			if not source_face or source_vision_frame is None:
+				continue
+
+			reference_face = reference_faces[target_index] if target_index < len(reference_faces) else None
+			match_faces = []
+			if reference_face:
+				match_faces = find_match_faces([ reference_face ], target_faces, state_manager.get_item('reference_face_distance'))
+			if not match_faces and target_index < len(sorted_target_faces):
+				match_faces = [ sorted_target_faces[target_index] ]
+
+			for target_face in match_faces:
+				target_face = scale_face(target_face, target_vision_frame, temp_vision_frame)
+				temp_vision_frame = swap_face(source_face, target_face, temp_vision_frame, source_vision_frame)
+
+		return temp_vision_frame, temp_vision_mask
+
+	source_vision_frames = inputs.get('source_vision_frames')
 	source_face = extract_source_face(source_vision_frames)
 	target_faces = select_faces(reference_vision_frame, target_vision_frame)
 

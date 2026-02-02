@@ -45,6 +45,7 @@ Face = namedtuple('Face',
 	'race'
 ])
 FaceSet : TypeAlias = Dict[str, List[Face]]
+FaceMapping : TypeAlias = Dict[int, int]
 FaceStore = TypedDict('FaceStore',
 {
 	'static_faces' : FaceSet
@@ -289,6 +290,8 @@ StateKey = Literal\
 	'reference_face_position',
 	'reference_face_distance',
 	'reference_frame_number',
+	'face_mapping',
+	'source_face_position',
 	'face_occluder_model',
 	'face_parser_model',
 	'face_mask_types',
@@ -359,6 +362,8 @@ State = TypedDict('State',
 	'reference_face_position' : int,
 	'reference_face_distance' : float,
 	'reference_frame_number' : int,
+	'face_mapping' : FaceMapping,
+	'source_face_position' : Optional[int],
 	'face_occluder_model' : FaceOccluderModel,
 	'face_parser_model' : FaceParserModel,
 	'face_mask_types' : List[FaceMaskType],
@@ -398,4 +403,3 @@ State = TypedDict('State',
 })
 ApplyStateItem : TypeAlias = Callable[[Any, Any], None]
 StateSet : TypeAlias = Dict[AppContext, State]
-
